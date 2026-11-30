@@ -16,6 +16,8 @@ autoPILOT/ilotss/
   archiving_utils/
     archive_surf_tape.py           # packaging and verified upload
     retrieve_surf_tape.py          # download and restore
+  cataloguing_utils/
+    catalogue_facets.py            # DDF tiered source finding on facet images
   OLD/
     check_ddf_output.py
     cleanup_recalibration.py
@@ -148,6 +150,77 @@ from autoPILOT.ilotss.archiving_utils.retrieve_surf_tape import retrieve_pilot_d
 restored = retrieve_pilot_dd_calibration(
     "VLBI_dd-calibration_L858656_2026_11_19-11_42_12", "/data/restored"
 )
+```
+
+### Facet image catalogues
+
+Catalogue completed PILOT facet images at every available resolution with
+[DDF-pipeline's tiered PyBDSF source finder](https://github.com/mhardcastle/ddf-pipeline/blob/master/scripts/sourcefind.py).
+Run this in a DDF environment or container providing PyBDSF, Astropy, NumPy,
+photutils, pyregion and the dependencies of DDF's `utils/auxcodes.py`.
+The source-finding dependencies are needed when processing images;
+`--help` and `--dry-run` use only the Python standard library.
+
+```bash
+python -m autoPILOT.ilotss.cataloguing_utils.catalogue_facets \
+  /data/P136+72/facets \
+  --regions /data/P136+72/regions \
+  --output /data/P136+72/catalogues \
+  --ddf-root /path/to/ddf-pipeline \
+  --ncores 4 --dry-run
+```
+
+Remove `--dry-run` to process the selected images on a compute node. The
+image directories are searched recursively; supply one or more directories
+from the same field and imaging run. `--facet 45` and `--resolution 0.6 3.0 6.0`
+can restrict the selection. `--ddf-root` can also be set with `DDF_PIPELINE`.
+The default CPU count is `SLURM_CPUS_PER_TASK`, or four outside Slurm;
+image pairs are processed serially. Choose memory and time allocations for
+the largest selected image.
+
+For each facet, supply the matching restored MFS pair:
+
+- `facet_NN_Rasec-MFS-image-pb.fits`: intrinsic flux image.
+- `facet_NN_Rasec-MFS-image.fits`: apparent image used for detection.
+- `facet_NN.reg` in `--regions`: the DS9 facet boundary, for example `facet_45.reg`.
+
+Pairs prefixed with `trimmed_` are preferred when present. Channel images,
+models and residuals are excluded. The utility masks private copies of
+both inputs to the facet boundary and their common finite-pixel footprint;
+the original images are preserved. Grids, beams and Jy/beam units must agree.
+The upstream recipe is retained, including its 4.5-sigma detection threshold,
+144-MHz reference frequency and RMS boxes specified in pixels at every
+resolution. Set `--thresh-pix` to explicitly change the detection threshold.
+
+Each `OUTPUT/Rasec/facet_NN_Rasec/` directory contains FITS source (`srl`)
+and Gaussian (`gaul`) catalogues plus RMS, residual, model and mask images,
+named `intrinsic-facet_NN_Rasec-final.<kind>.fits`. It also contains the full
+`sourcefind.log`, `request.json` and `complete.json` with input identities,
+recipe hashes, source counts and timing. `OUTPUT/index.json` lists the
+catalogues selected by the latest invocation, including failures.
+Source IDs are local to each facet/resolution catalogue; source association
+across facets or resolutions is a separate step.
+
+Rerun the same command to pick up newly completed images. Unchanged successful
+results are reused. Unpaired inputs and images modified within five minutes
+are skipped (`--min-age` controls this interval). Paths under `PROCESSING`
+also require a nearby completed `wsclean.log`; use `--require-log` to impose
+that check elsewhere. Ambiguous duplicate image pairs are an error. Keep
+images stable during source finding and use distinct outputs for different
+imaging or calibration runs.
+
+The output directory must be outside the input trees and its path cannot
+contain spaces or shell metacharacters, because the upstream finder uses
+unquoted shell commands. Failed attempts retain their diagnostics and do not
+stop processing other facets; the command exits nonzero if any facet fails.
+For an incomplete previous attempt, changed inputs/settings, or missing
+completed products, select a new output directory rather than overwriting
+the previous result.
+
+Selection checks can be run without the astronomy dependencies:
+
+```bash
+python -m unittest discover -s tests -p 'test_catalogue_facets.py'
 ```
 
 # Requirements
