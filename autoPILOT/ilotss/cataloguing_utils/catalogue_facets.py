@@ -121,14 +121,20 @@ def prepare_images(pair):
         region = pyregion.open(pair["region"]["path"])
         inside = region.get_mask(header=header, shape=data_i.shape)
         valid_count = 0
+        undefined_pb_pixels = 0
         for y in range(0, data_i.shape[0], 128):
             si, sa = data_i[y:y+128], data_a[y:y+128]
             valid = inside[y:y+128] & np.isfinite(si) & np.isfinite(sa)
+            # DDF reconstructs the beam as apparent/intrinsic. Blank pixels
+            # where that ratio is undefined in both private input images.
+            undefined_pb_pixels += int((valid & (si == 0)).sum())
+            valid &= si != 0
             valid_count += int(valid.sum())
             si[~valid], sa[~valid] = np.nan, np.nan
         if valid_count < 150 * 150:
             raise ValueError("Insufficient finite pixels within the facet boundary")
         info["finite_pixels"] = valid_count
+        info["undefined_pb_pixels"] = undefined_pb_pixels
         info["pyregion_version"] = pyregion.__version__
     return info
 
