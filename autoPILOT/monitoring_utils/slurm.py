@@ -251,16 +251,12 @@ def get_job_profiles(job_ids: list[str]) -> list[dict]:
 
 
 def get_log_job_profiles(
-    logs: list[Path], started_at: str, known_job_ids: list[str] | None = None
+    logs: list[Path], *, known_job_ids: list[str] | None = None
 ) -> list[dict]:
-    """Find cwltool or Toil job IDs in logs written by this attempt."""
-    started = datetime.fromisoformat(started_at).timestamp()
+    """Find cwltool or Toil job IDs in the supplied attempt logs."""
     job_ids = list(known_job_ids or [])
     for path in logs:
         try:
-            # A failure before log creation must not reuse a previous attempt's log.
-            if path.stat().st_mtime < started:
-                continue
             with path.open() as stream:
                 job_ids.extend(
                     match.group(1)
