@@ -84,9 +84,9 @@ def get_resource_summary(profiles: list[dict]) -> dict:
         and profile.get("job_wall_time_used_hours") is not None
     ]
     peaks = [
-        profile["peak_task_resident_memory_bytes"]
+        profile["peak_task_memory_bytes"]
         for profile in profiles
-        if "peak_task_resident_memory_bytes" in profile
+        if "peak_task_memory_bytes" in profile
     ]
     # Coverage counts distinguish missing accounting from known zero usage.
     summary = {
@@ -112,7 +112,7 @@ def get_resource_summary(profiles: list[dict]) -> dict:
         summary["cpu_utilisation_percent"] = round(100 * cpu / capacity, 2)
     if peaks:
         # Peaks from separate jobs need not coincide, so do not sum them.
-        summary["highest_reported_task_resident_memory_bytes"] = max(peaks)
+        summary["highest_reported_task_memory_bytes"] = max(peaks)
     return summary
 
 
@@ -184,8 +184,8 @@ def get_job_profiles(job_ids: list[str]) -> list[dict]:
             rss = _rss_bytes(max_rss)
             # MaxRSS is the largest task RSS, not summed memory across tasks.
             if rss is not None:
-                profile["peak_task_resident_memory_bytes"] = max(
-                    rss, profile.get("peak_task_resident_memory_bytes", 0)
+                profile["peak_task_memory_bytes"] = max(
+                    rss, profile.get("peak_task_memory_bytes", 0)
                 )
             if step:
                 if cpu is not None:
