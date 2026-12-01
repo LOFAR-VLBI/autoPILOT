@@ -39,29 +39,29 @@ def _rss_bytes(value: str) -> int | None:
 def _derived_job_usage(profile: dict) -> dict:
     """Derive readable figures from this job's available accounting values."""
     usage = {}
-    cpu = profile.get("total_cpu_time_used_seconds")
-    wall = profile.get("job_wall_time_seconds")
+    cpu = profile.get("total_cpu_time_used_hours")
+    wall = profile.get("job_wall_time_hours")
     cpus = profile.get("allocated_cpu_count")
     # CPU time sums work across CPUs; wall time measures elapsed job time.
-    # Allocated CPU-seconds are wall time multiplied by the reserved CPU count.
+    # Allocated CPU-hours are wall hours multiplied by the reserved CPU count.
     if cpu is not None:
-        usage["cpu_hours_used"] = round(cpu / 3600, 2)
+        usage["cpu_hours_used"] = round(cpu, 2)
     if wall is not None and cpus is not None:
-        usage["allocated_cpu_hours"] = round(wall * cpus / 3600, 2)
+        usage["allocated_cpu_hours"] = round(wall * cpus, 2)
     if wall is not None and wall > 0 and cpu is not None:
         usage["average_cpu_count_used"] = round(cpu / wall, 2)
         if cpus is not None and cpus > 0:
             usage["cpu_utilisation_percent"] = round(100 * cpu / (wall * cpus), 2)
     # Compare runtime with the requested limit; report queue waiting separately.
-    limit = profile.get("job_wall_time_limit_minutes")
+    limit = profile.get("job_wall_time_limit_hours")
     if wall is not None and limit is not None and limit > 0:
-        usage["wall_time_limit_used_percent"] = round(100 * wall / (60 * limit), 2)
+        usage["wall_time_limit_used_percent"] = round(100 * wall / limit, 2)
     submitted = profile.get("job_submitted_at_utc")
     started = profile.get("job_started_at_utc")
     if submitted is not None and started is not None:
-        usage["queue_wait_seconds"] = (
+        usage["queue_wait_hours"] = (
             datetime.fromisoformat(started) - datetime.fromisoformat(submitted)
-        ).total_seconds()
+        ).total_seconds() / 3600
     return usage
 
 
@@ -75,13 +75,13 @@ def get_resource_summary(profiles: list[dict]) -> dict:
     cpu_time_jobs = [
         profile
         for profile in profiles
-        if profile.get("total_cpu_time_used_seconds") is not None
+        if profile.get("total_cpu_time_used_hours") is not None
     ]
     allocation_jobs = [
         profile
         for profile in profiles
         if profile.get("allocated_cpu_count") is not None
-        and profile.get("job_wall_time_seconds") is not None
+        and profile.get("job_wall_time_hours") is not None
     ]
     peaks = [
         profile["peak_task_resident_memory_bytes"]
@@ -99,16 +99,16 @@ def get_resource_summary(profiles: list[dict]) -> dict:
     # Publish each whole-attempt total only when all jobs have its inputs.
     # Allocation totals can still be known when measured CPU time is missing.
     if cpu_time_jobs and len(cpu_time_jobs) == len(profiles):
-        cpu = sum(profile["total_cpu_time_used_seconds"] for profile in cpu_time_jobs)
-        summary["cpu_hours_used"] = round(cpu / 3600, 2)
+        cpu = sum(profile["total_cpu_time_used_hours"] for profile in cpu_time_jobs)
+        summary["cpu_hours_used"] = round(cpu, 2)
     if allocation_jobs and len(allocation_jobs) == len(profiles):
         capacity = sum(
-            profile["allocated_cpu_count"] * profile["job_wall_time_seconds"]
+            profile["allocated_cpu_count"] * profile["job_wall_time_hours"]
             for profile in allocation_jobs
         )
-        summary["allocated_cpu_hours"] = round(capacity / 3600, 2)
+        summary["allocated_cpu_hours"] = round(capacity, 2)
     if cpu_jobs and len(cpu_jobs) == len(profiles):
-        # Weight by allocated CPU-seconds rather than averaging job percentages.
+        # Weight by allocated CPU-hours rather than averaging job percentages.
         summary["cpu_utilisation_percent"] = round(100 * cpu / capacity, 2)
     if peaks:
         # Peaks from separate jobs need not coincide, so do not sum them.
@@ -192,12 +192,15 @@ def get_job_profiles(job_ids: list[str]) -> list[dict]:
                     step_cpu[job_id][step] = cpu
                 continue
             if cpu is not None:
-                profile["total_cpu_time_used_seconds"] = cpu
+                profile["total_cpu_time_used_hours"] = cpu / 3600
+            # Slurm reports elapsed seconds and limit minutes; store both as hours.
+            if elapsed.isdecimal():
+                profile["job_wall_time_hours"] = int(elapsed) / 3600
+            if time_limit.isdecimal():
+                profile["job_wall_time_limit_hours"] = int(time_limit) / 60
             for key, value in (
-                ("job_wall_time_seconds", elapsed),
                 ("allocated_cpu_count", cpus),
                 ("requested_cpu_count", requested_cpus),
-                ("job_wall_time_limit_minutes", time_limit),
                 ("allocated_node_count", nodes),
             ):
                 if value.isdecimal():
@@ -239,8 +242,8 @@ def get_job_profiles(job_ids: list[str]) -> list[dict]:
                         profile["requested_node_count"] = int(value)
     for job_id, profile in profiles.items():
         # Use either the job's CPU total or its step totals, never both.
-        if not profile.get("total_cpu_time_used_seconds") and step_cpu[job_id]:
-            profile["total_cpu_time_used_seconds"] = sum(step_cpu[job_id].values())
+        if not profile.get("total_cpu_time_used_hours") and step_cpu[job_id]:
+            profile["total_cpu_time_used_hours"] = sum(step_cpu[job_id].values()) / 3600
         usage = _derived_job_usage(profile)
         if usage:
             profile["derived_usage"] = usage
