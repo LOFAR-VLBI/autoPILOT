@@ -52,14 +52,6 @@ def _derived_job_usage(profile: dict) -> dict:
         usage["average_cpu_count_used"] = round(cpu / wall, 2)
         if cpus is not None and cpus > 0:
             usage["cpu_utilisation_percent"] = round(100 * cpu / (wall * cpus), 2)
-    # Keep readable GiB values alongside the raw byte counts.
-    for kind in ("requested", "allocated"):
-        memory = profile.get(f"{kind}_memory_bytes")
-        if memory is not None:
-            usage[f"{kind}_memory_gib"] = round(memory / 1024**3, 2)
-    peak = profile.get("peak_task_resident_memory_bytes")
-    if peak is not None:
-        usage["peak_task_resident_memory_gib"] = round(peak / 1024**3, 2)
     # Compare runtime with the requested limit; report queue waiting separately.
     limit = profile.get("job_wall_time_limit_minutes")
     if wall is not None and limit is not None and limit > 0:
@@ -120,9 +112,7 @@ def get_resource_summary(profiles: list[dict]) -> dict:
         summary["cpu_utilisation_percent"] = round(100 * cpu / capacity, 2)
     if peaks:
         # Peaks from separate jobs need not coincide, so do not sum them.
-        summary["highest_reported_task_resident_memory_gib"] = round(
-            max(peaks) / 1024**3, 2
-        )
+        summary["highest_reported_task_resident_memory_bytes"] = max(peaks)
     return summary
 
 
