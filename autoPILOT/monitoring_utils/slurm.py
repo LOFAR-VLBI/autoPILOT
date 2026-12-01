@@ -1,12 +1,20 @@
-"""Read Slurm accounting and summarise requested, allocated and used resources."""
+"""Read Slurm accounting and track cwltool or Toil job submissions."""
 
 import logging
 import os
 import re
 import subprocess
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import TextIO
 
 logger = logging.getLogger(__name__)
+# Submission messages from cwltool's sbatch and Toil's Slurm backend.
+JOB_ID_PATTERN = re.compile(
+    r"(?:Submitted batch job|with batch system ID \d+ queued as job) (\d+)\b"
+)
 
 
 def _cpu_seconds(value: str) -> float | None:
@@ -245,3 +253,65 @@ def get_job_profiles(job_ids: list[str]) -> list[dict]:
         if usage:
             profile["derived_usage"] = usage
     return list(profiles.values())
+
+
+def get_log_job_profiles(
+    logs: list[Path], started_at: str, known_job_ids: list[str] | None = None
+) -> list[dict]:
+    """Find cwltool or Toil job IDs in logs written by this attempt."""
+    started = datetime.fromisoformat(started_at).timestamp()
+    job_ids = list(known_job_ids or [])
+    for path in logs:
+        try:
+            # A failure before log creation must not reuse a previous attempt's log.
+            if path.stat().st_mtime < started:
+                continue
+            with path.open() as stream:
+                job_ids.extend(
+                    match.group(1)
+                    for line in stream
+                    for match in JOB_ID_PATTERN.finditer(line)
+                )
+        except (OSError, UnicodeError) as error:
+            logger.warning("Could not read Slurm job IDs from %s: %s", path, error)
+    return get_job_profiles(job_ids)
+
+
+def run_with_job_tracking(
+    command: str,
+    stdout: TextIO,
+    stderr: TextIO,
+    on_job_submitted: Callable[[str], None],
+) -> subprocess.CompletedProcess:
+    """Follow submission lines without changing the launcher's log file offsets."""
+    seen = set()
+    # exec makes the launcher the process we terminate if tracking is interrupted.
+    with subprocess.Popen(
+        "exec " + command, shell=True, text=True, stdout=stdout, stderr=stderr
+    ) as process:
+        try:
+            # Separate read handles leave the launcher's write offsets untouched.
+            with open(stdout.name) as out, open(stderr.name) as err:
+                running = True
+                while running:
+                    # Drain the final log output once more after the launcher exits.
+                    running = process.poll() is None
+                    for stream in (out, err):
+                        while True:
+                            position = stream.tell()
+                            line = stream.readline()
+                            if not line or (running and not line.endswith("\n")):
+                                # Retry partial lines later to avoid truncated job IDs.
+                                stream.seek(position)
+                                break
+                            for match in JOB_ID_PATTERN.finditer(line):
+                                job_id = match.group(1)
+                                if job_id not in seen:
+                                    on_job_submitted(job_id)
+                                    seen.add(job_id)
+                    if running:
+                        time.sleep(1)
+        except BaseException:
+            process.kill()
+            raise
+    return subprocess.CompletedProcess(command, process.returncode)
