@@ -18,6 +18,7 @@ DEFAULT_DESTINATION = "maca_ilotss:LINC_calibrators"
 DEFAULT_TARGET_DESTINATION = "maca_ilotss:LINC_target_NL"
 DEFAULT_DELAY_DESTINATION = "maca_ilotss:VLBI_delay-calibration"
 DEFAULT_DD_DESTINATION = "maca_ilotss:VLBI_dd-calibration"
+DEFAULT_INTERMEDIATE_DESTINATION = "maca_ilotss:VLBI_intermediate_resolution_imaging"
 DEFAULT_DDF_DESTINATION = "maca_ilotss:DDF-pipeline"
 SURF_WEBDAV_HOST = "webdav.grid.surfsara.nl"
 
@@ -296,6 +297,37 @@ def archive_pilot_dd_calibration(
         source, members, archive_directory, f"{source.name}.tar", observation_id=observation_id,
         destination=destination, rclone_config=rclone_config, cleanup_tar=cleanup_tar,
         member_filter=select_products,
+    )
+
+
+def archive_pilot_intermediate_imaging(
+    run_directory, archive_directory, *, destination=DEFAULT_INTERMEDIATE_DESTINATION,
+    rclone_config=None, cleanup_tar=False
+):
+    """Archive widefield images, channel models, validation, configuration and logs."""
+    # Both names occur in published ILoTSS runs.
+    workflow = "VLBI_intermediate_resolution_imaging"
+    if "image_intermediate_resolution" in Path(run_directory).resolve().name:
+        workflow = "VLBI_image_intermediate_resolution"
+    source, results, observation_id = _published_run(run_directory, workflow)
+    for pattern in ("*-MFS-image*.fits", "*-????-model*.fits"):
+        if not any(path.is_file() and path.stat().st_size > 0 for path in results.glob(pattern)):
+            raise ValueError(f"Missing or empty widefield imaging products in {results}: {pattern}")
+
+    paths = sorted(results.iterdir()) + sorted(source.glob("*.json"))
+    mode = workflow.removeprefix("VLBI_")
+    paths.extend(path for path in (
+        source / f"full_log_{mode}_{observation_id[1:]}.log",
+        source / f"logs_{workflow}.tar",
+    ) if path.is_file())
+    # Published files may be links into the working directory; store their data.
+    root = Path(source.name)
+    members = [(path.resolve(strict=True), (root / path.relative_to(source)).as_posix())
+               for path in paths]
+    return _archive_members(
+        source, members, archive_directory, f"{source.name}.tar", observation_id=observation_id,
+        destination=destination, rclone_config=rclone_config, cleanup_tar=cleanup_tar,
+        member_filter=_exclude_measurement_sets,
     )
 
 
