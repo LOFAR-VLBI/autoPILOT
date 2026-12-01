@@ -52,9 +52,9 @@ def _derived_job_usage(profile: dict) -> dict:
         usage["average_cpu_count_used"] = round(cpu / wall, 2)
         if cpus is not None and cpus > 0:
             usage["cpu_utilisation_percent"] = round(100 * cpu / (wall * cpus), 2)
-    # Keep readable GiB values alongside the original Slurm measurements.
+    # Keep readable GiB values alongside the raw byte counts.
     for kind in ("requested", "allocated"):
-        memory = _rss_bytes(profile.get(f"{kind}_memory_with_units", ""))
+        memory = profile.get(f"{kind}_memory_bytes")
         if memory is not None:
             usage[f"{kind}_memory_gib"] = round(memory / 1024**3, 2)
     peak = profile.get("peak_task_resident_memory_bytes")
@@ -234,7 +234,7 @@ def get_job_profiles(job_ids: list[str]) -> list[dict]:
                         .isoformat()
                     )
             # TRES lists resources such as cpu=32,mem=262144000K,node=1.
-            # Keep requested and allocated memory distinct, with their units.
+            # Normalise all memory measurements to integer byte counts.
             for kind, tres in (
                 ("requested", requested_tres),
                 ("allocated", allocated_tres),
@@ -242,7 +242,9 @@ def get_job_profiles(job_ids: list[str]) -> list[dict]:
                 for resource in tres.split(","):
                     key, _, value = resource.partition("=")
                     if key == "mem":
-                        profile[f"{kind}_memory_with_units"] = value
+                        memory = _rss_bytes(value)
+                        if memory is not None:
+                            profile[f"{kind}_memory_bytes"] = memory
                     elif kind == "requested" and key == "node" and value.isdecimal():
                         profile["requested_node_count"] = int(value)
     for job_id, profile in profiles.items():
