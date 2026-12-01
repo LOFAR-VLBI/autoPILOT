@@ -40,7 +40,7 @@ def _derived_job_usage(profile: dict) -> dict:
     """Derive readable figures from this job's available accounting values."""
     usage = {}
     cpu = profile.get("total_cpu_time_used_hours")
-    wall = profile.get("job_wall_time_hours")
+    wall = profile.get("job_wall_time_used_hours")
     cpus = profile.get("allocated_cpu_count")
     # CPU time sums work across CPUs; wall time measures elapsed job time.
     # Allocated CPU-hours are wall hours multiplied by the reserved CPU count.
@@ -81,7 +81,7 @@ def get_resource_summary(profiles: list[dict]) -> dict:
         profile
         for profile in profiles
         if profile.get("allocated_cpu_count") is not None
-        and profile.get("job_wall_time_hours") is not None
+        and profile.get("job_wall_time_used_hours") is not None
     ]
     peaks = [
         profile["peak_task_resident_memory_bytes"]
@@ -103,7 +103,7 @@ def get_resource_summary(profiles: list[dict]) -> dict:
         summary["cpu_hours_used"] = round(cpu, 2)
     if allocation_jobs and len(allocation_jobs) == len(profiles):
         capacity = sum(
-            profile["allocated_cpu_count"] * profile["job_wall_time_hours"]
+            profile["allocated_cpu_count"] * profile["job_wall_time_used_hours"]
             for profile in allocation_jobs
         )
         summary["allocated_cpu_hours"] = round(capacity, 2)
@@ -195,7 +195,7 @@ def get_job_profiles(job_ids: list[str]) -> list[dict]:
                 profile["total_cpu_time_used_hours"] = cpu / 3600
             # Slurm reports elapsed seconds and limit minutes; store both as hours.
             if elapsed.isdecimal():
-                profile["job_wall_time_hours"] = int(elapsed) / 3600
+                profile["job_wall_time_used_hours"] = int(elapsed) / 3600
             if time_limit.isdecimal():
                 profile["job_wall_time_limit_hours"] = int(time_limit) / 60
             for key, value in (
