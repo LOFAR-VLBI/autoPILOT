@@ -32,6 +32,13 @@ def _adler32(path):
     return f"{checksum:08x}"
 
 
+def _archive_path(archive_root, filename):
+    """Join a filename to an rclone or local archive directory."""
+    root = os.fspath(archive_root).rstrip("/") or "/"
+    separator = "" if root.endswith((":", "/")) else "/"
+    return f"{root}{separator}{filename}"
+
+
 def _rclone_command(remote_path, rclone_config):
     """Resolve the archive config and return the rclone command prefix."""
     if rclone_config is None and remote_path.startswith("maca_ilotss:"):
@@ -166,12 +173,10 @@ def _archive_members(
     if destination is None or not destination.strip():
         raise ValueError("An archive destination is required")
     destination = destination.strip().rstrip("/") or "/"
-    separator = "" if destination.endswith((":", "/")) else "/"
     staging = Path(archive_directory)
     if group is not None:
         staging /= group
-        destination += separator + group
-        separator = "/"
+        destination = _archive_path(destination, group)
     staging = staging.resolve()
     if staging == source or source in staging.parents:
         raise ValueError("archive_directory must be outside run_directory")
@@ -193,7 +198,7 @@ def _archive_members(
                     or archive.stat().st_size != size_bytes or _adler32(archive) != checksum):
                 raise FileExistsError(f"Conflicting local archive: {archive}") from None
 
-    remote_path = destination + separator + archive.name
+    remote_path = _archive_path(destination, archive.name)
     subprocess.run(command + ["copyto", str(archive), remote_path,
                               "--immutable", "--checksum"], check=True)
     stored = _surf_archive_metadata(remote_path, rclone_config)

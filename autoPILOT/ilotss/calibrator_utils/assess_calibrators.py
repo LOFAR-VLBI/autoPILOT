@@ -31,29 +31,18 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-
-def yy_to_delay_ns(freq_hz, yy_phase):
-    """
-    Convert a YY polalign phase spectrum to a differential X-Y delay in nanoseconds.
-    Masks non-finite samples, unwraps, fits a line φ(ν) = c₀ + c₁ν, and applies
-    the radio convention φ(ν) = −2π τ ν  →  τ = −c₁ / (2π).
-    Returns np.nan if fewer than 2 finite channels are available.
-    """
-    mask = np.isfinite(freq_hz) & np.isfinite(yy_phase)
-    f, p = freq_hz[mask], yy_phase[mask]
-    if len(f) < 2:
-        return np.nan
-    slope, _intercept = np.polyfit(f, np.unwrap(p), 1)
-    return -slope / (2.0 * np.pi) * 1e9   # nanoseconds
+# Support both package imports and direct execution of this standalone script.
+if __package__:
+    from ._solutions import is_station_of_interest as _is_station_of_interest
+    from ._solutions import yy_to_delay_ns
+else:
+    from _solutions import is_station_of_interest as _is_station_of_interest
+    from _solutions import yy_to_delay_ns
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _is_station_of_interest(ant_name):
-    return ant_name.startswith('RS') or ant_name.startswith('CS')
-
 
 def _get_obs_id(h5_path):
     """Extract the L-number obs ID from the h5 file path."""
@@ -566,24 +555,20 @@ def plot_assessment(result, template, plot_dir):
                     label='Template median ± MAD')
         ax.scatter(x, ref_meds, s=20, color='steelblue', zorder=3)
         # All observed values
-        obs_x, obs_y, obs_colors = [], [], []
+        normal_points, flagged_points = [], []
         for xi, an in enumerate(ant_names):
             if an not in metric_obs: continue
-            obs_x.append(xi)
-            obs_y.append(metric_obs[an])
-            obs_colors.append('red' if an in flagged_set else 'orange')
-        if obs_x:
-            # Normal points first, then outliers on top
-            norm_x  = [xi for xi, c in zip(obs_x, obs_colors) if c != 'red']
-            norm_y  = [y  for y,  c in zip(obs_y, obs_colors) if c != 'red']
-            flag_x  = [xi for xi, c in zip(obs_x, obs_colors) if c == 'red']
-            flag_y  = [y  for y,  c in zip(obs_y, obs_colors) if c == 'red']
-            if norm_x:
-                ax.scatter(norm_x, norm_y, s=40, color='orange', zorder=4,
-                           marker='D', label='Observed')
-            if flag_x:
-                ax.scatter(flag_x, flag_y, s=60, color='red', zorder=5,
-                           marker='D', label='Observed (outlier)')
+            points = flagged_points if an in flagged_set else normal_points
+            points.append((xi, metric_obs[an]))
+        # Normal points first, then outliers on top.
+        if normal_points:
+            norm_x, norm_y = zip(*normal_points)
+            ax.scatter(norm_x, norm_y, s=40, color='orange', zorder=4,
+                       marker='D', label='Observed')
+        if flagged_points:
+            flag_x, flag_y = zip(*flagged_points)
+            ax.scatter(flag_x, flag_y, s=60, color='red', zorder=5,
+                       marker='D', label='Observed (outlier)')
 
         ax.set_xticks(x)
         ax.set_xticklabels(ant_names, rotation=45, ha='right', fontsize=7)
@@ -660,6 +645,16 @@ def plot_assessment(result, template, plot_dir):
 # Top-level importable function
 # ---------------------------------------------------------------------------
 
+def _load_scalar_section(group):
+    """Read an antenna/calibrator section containing x, vals and mads arrays."""
+    data = {}
+    for ant, calibrators in group.items():
+        data[ant] = {}
+        for cal, entry in calibrators.items():
+            data[ant][cal] = (entry['x'][...], entry['vals'][...], entry['mads'][...])
+    return data
+
+
 def _load_template(h5_path):
     """Load the HDF5 template cache written by build_template.py.
 
@@ -683,30 +678,14 @@ def _load_template(h5_path):
                 )
 
         # median_polalign / median_clock: ant -> cal -> (x, vals, mads)
-        median_polalign = {}
-        for ant in f['median_polalign']:
-            median_polalign[ant] = {}
-            for cal in f[f'median_polalign/{ant}']:
-                cg = f[f'median_polalign/{ant}/{cal}']
-                median_polalign[ant][cal] = (cg['x'][...], cg['vals'][...], cg['mads'][...])
-
-        median_clock = {}
-        for ant in f['median_clock']:
-            median_clock[ant] = {}
-            for cal in f[f'median_clock/{ant}']:
-                cg = f[f'median_clock/{ant}/{cal}']
-                median_clock[ant][cal] = (cg['x'][...], cg['vals'][...], cg['mads'][...])
+        median_polalign = _load_scalar_section(f['median_polalign'])
+        median_clock = _load_scalar_section(f['median_clock'])
 
         # median_flagging: {'final': {ant -> cal -> (x, vals, mads)}}
-        median_flagging = {}
-        for stage in f['median_flagging']:
-            median_flagging[stage] = {}
-            for ant in f[f'median_flagging/{stage}']:
-                median_flagging[stage][ant] = {}
-                for cal in f[f'median_flagging/{stage}/{ant}']:
-                    cg = f[f'median_flagging/{stage}/{ant}/{cal}']
-                    median_flagging[stage][ant][cal] = (
-                        cg['x'][...], cg['vals'][...], cg['mads'][...])
+        median_flagging = {
+            stage: _load_scalar_section(group)
+            for stage, group in f['median_flagging'].items()
+        }
 
     return dict(
         obs_to_calibrator=obs_to_calibrator,

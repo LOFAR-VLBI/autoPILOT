@@ -8,7 +8,8 @@ import tarfile
 import tempfile
 
 from .archive_surf_tape import (
-    DEFAULT_DD_DESTINATION, DEFAULT_DDF_DESTINATION, _adler32, _rclone_command, _surf_archive_metadata,
+    DEFAULT_DD_DESTINATION, DEFAULT_DDF_DESTINATION, _adler32, _archive_path,
+    _rclone_command, _surf_archive_metadata,
 )
 
 
@@ -67,13 +68,6 @@ def retrieve_surf_archive(remote_path, output_directory, *, rclone_config=None):
             raise FileExistsError(f"Restore directory already exists: {restored}")
         run.rename(restored)
     return restored
-
-
-def _archive_path(archive_root, filename):
-    """Join a filename to an rclone or local archive directory."""
-    root = os.fspath(archive_root).rstrip("/") or "/"
-    separator = "" if root.endswith((":", "/")) else "/"
-    return f"{root}{separator}{filename}"
 
 
 def retrieve_pilot_dd_calibration(

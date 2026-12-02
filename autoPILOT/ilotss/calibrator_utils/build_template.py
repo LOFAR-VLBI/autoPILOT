@@ -57,7 +57,7 @@ All solution tables live under the top-level group  calibrator/
                                YY(ν) = c₀ + c₁ × ν
                            c₁ (rad/Hz) encodes the differential delay between
                            the X and Y signal paths, a hardware property of
-                           each station.  Template: τ = c₁ / (2π) × 1e9  (ns),
+                           each station.  Template: τ = −c₁ / (2π) × 1e9  (ns),
                            extracted via np.unwrap + np.polyfit on val[0, ai, :, 1].
 
   ── calibrator/faraday ───────────────────────────────────────────────
@@ -83,6 +83,12 @@ from pathlib import Path
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+# Support both package imports and direct execution of this standalone script.
+if __package__:
+    from ._solutions import is_station_of_interest, yy_to_delay_ns
+else:
+    from _solutions import is_station_of_interest, yy_to_delay_ns
+
 CALIBRATORS_3C = {
     '3C48':  (24.4221,  33.1598),
     '3C147': (85.6500,  49.8520),
@@ -100,10 +106,6 @@ def savefig(path):
     plt.savefig(path, dpi=150, bbox_inches='tight')
     plt.close()
     print(f"wrote {path}")
-
-
-def is_station_of_interest(ant_name):
-    return ant_name.startswith('RS') or ant_name.startswith('CS')
 
 
 def get_h5_files(pattern):
@@ -168,24 +170,6 @@ def calculate_elevation(ra_deg, dec_deg, obs_time, lon_deg=6.87, lat_deg=52.92):
     except Exception:
         return None
 
-def yy_to_delay_ns(freq_hz, yy_phase):
-    """
-    Convert a YY polalign phase spectrum to a differential X-Y delay in nanoseconds.
-
-    Masks non-finite samples channel-by-channel, unwraps the phase, then fits
-    a line:  φ(ν) = c₀ + c₁ν.  The delay follows the radio convention
-    φ(ν) = −2π τ ν, so  τ = −c₁ / (2π).
-
-    Returns np.nan if fewer than 2 finite channels are available.
-    """
-    mask = np.isfinite(freq_hz) & np.isfinite(yy_phase)
-    f, p = freq_hz[mask], yy_phase[mask]
-    if len(f) < 2:
-        return np.nan
-    slope, _intercept = np.polyfit(f, np.unwrap(p), 1)
-    return -slope / (2.0 * np.pi) * 1e9   # nanoseconds
-
-
 # ---------------------------------------------------------------------------
 # Per-solution-type builders  (all read from cal_solutions.h5)
 # ---------------------------------------------------------------------------
@@ -245,7 +229,7 @@ def build_median_polalign(h5_files, obs_to_calibrator):
         YY(ν) = c₀ + c₁ × ν
 
     where c₁ (rad/Hz) is the differential delay between the X and Y signal
-    paths.  Converting: τ = c₁ / (2π)  →  stored in nanoseconds.
+    paths.  Converting: τ = −c₁ / (2π)  →  stored in nanoseconds.
     Template stores one delay value (ns) per antenna per calibrator.
     """
     print("Processing polalign...")
@@ -537,6 +521,17 @@ def plot_all(median_bandpass, median_polalign, median_clock, median_flagging, ou
 # Main
 # ---------------------------------------------------------------------------
 
+def _save_scalar_section(group, data):
+    """Write an antenna/calibrator section containing x, vals and mads arrays."""
+    for ant, calibrators in data.items():
+        antenna_group = group.create_group(ant)
+        for cal, (x, vals, mads) in calibrators.items():
+            entry = antenna_group.create_group(cal)
+            entry.create_dataset('x', data=np.asarray(x, dtype=np.float64))
+            entry.create_dataset('vals', data=np.asarray(vals, dtype=np.float64))
+            entry.create_dataset('mads', data=np.asarray(mads, dtype=np.float64))
+
+
 def _save_template_h5(path, obs_to_calibrator, median_bandpass, median_polalign,
                       median_clock, median_flagging):
     """Write the HDF5 cache used for calibrator assessment."""
@@ -558,26 +553,12 @@ def _save_template_h5(path, obs_to_calibrator, median_bandpass, median_polalign,
         # median_polalign / median_clock: ant -> cal -> (x, vals, mads)
         for section, data in [('median_polalign', median_polalign),
                                ('median_clock',    median_clock)]:
-            grp = f.create_group(section)
-            for ant, cal_dict in data.items():
-                ag = grp.create_group(ant)
-                for cal, (x, vals, mads) in cal_dict.items():
-                    cg = ag.create_group(cal)
-                    cg.create_dataset('x',    data=np.asarray(x,    dtype=np.float64))
-                    cg.create_dataset('vals', data=np.asarray(vals, dtype=np.float64))
-                    cg.create_dataset('mads', data=np.asarray(mads, dtype=np.float64))
+            _save_scalar_section(f.create_group(section), data)
 
         # median_flagging: {'final': {ant -> cal -> (x, vals, mads)}}
         fgrp = f.create_group('median_flagging')
         for stage, ant_dict in median_flagging.items():
-            sgrp = fgrp.create_group(stage)
-            for ant, cal_dict in ant_dict.items():
-                ag = sgrp.create_group(ant)
-                for cal, (x, vals, mads) in cal_dict.items():
-                    cg = ag.create_group(cal)
-                    cg.create_dataset('x',    data=np.asarray(x,    dtype=np.float64))
-                    cg.create_dataset('vals', data=np.asarray(vals, dtype=np.float64))
-                    cg.create_dataset('mads', data=np.asarray(mads, dtype=np.float64))
+            _save_scalar_section(fgrp.create_group(stage), ant_dict)
 
 
 def save_as_linc_h5(h5_files, median_bandpass, median_polalign, median_clock, out_path):
