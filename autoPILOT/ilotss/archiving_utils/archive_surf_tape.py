@@ -13,6 +13,8 @@ from urllib.parse import quote, urlsplit
 from zipfile import ZipFile
 import zlib
 
+from . import facet_products, facet_stream
+
 
 DEFAULT_DESTINATION = "maca_ilotss:LINC_calibrators"
 DEFAULT_TARGET_DESTINATION = "maca_ilotss:LINC_target_NL"
@@ -20,6 +22,9 @@ DEFAULT_DELAY_DESTINATION = "maca_ilotss:VLBI_delay-calibration"
 DEFAULT_DD_DESTINATION = "maca_ilotss:VLBI_dd-calibration"
 DEFAULT_INTERMEDIATE_DESTINATION = "maca_ilotss:VLBI_intermediate_resolution_imaging"
 DEFAULT_DDF_DESTINATION = "maca_ilotss:DDF-pipeline"
+DEFAULT_SUBTRACTION_DESTINATION = "maca_ilotss:VLBI_facet_subtract"
+DEFAULT_IMAGING_DESTINATION = "maca_ilotss:VLBI_facet_imaging"
+DEFAULT_CATALOGUE_DESTINATION = "maca_ilotss:VLBI_cataloguing"
 SURF_WEBDAV_HOST = "webdav.grid.surfsara.nl"
 
 
@@ -189,14 +194,20 @@ def _archive_members(
         with tarfile.open(pending, "w", dereference=False) as tar:
             for path, name in members:
                 tar.add(path, arcname=name, filter=member_filter)
-        size_bytes = pending.stat().st_size
-        checksum = _adler32(pending)
-        try:
-            os.link(pending, archive)
-        except FileExistsError:
-            if (archive.is_symlink() or not archive.is_file()
-                    or archive.stat().st_size != size_bytes or _adler32(archive) != checksum):
-                raise FileExistsError(f"Conflicting local archive: {archive}") from None
+        return _publish_archive(pending, archive, destination, command, rclone_config, observation_id, cleanup_tar)
+
+
+def _publish_archive(pending, archive, destination, command, rclone_config, observation_id, cleanup_tar):
+    """Reuse identical staged objects and verify immutable transfers before cleanup."""
+    staging = archive.parent
+    size_bytes = pending.stat().st_size
+    checksum = _adler32(pending)
+    try:
+        os.link(pending, archive)
+    except FileExistsError:
+        if (archive.is_symlink() or not archive.is_file()
+                or archive.stat().st_size != size_bytes or _adler32(archive) != checksum):
+            raise FileExistsError(f"Conflicting local archive: {archive}") from None
 
     remote_path = _archive_path(destination, archive.name)
     subprocess.run(command + ["copyto", str(archive), remote_path,
@@ -218,6 +229,97 @@ def _archive_members(
             "archive_path": None if cleanup_tar else str(archive), "archive_adler32": checksum,
             "size_bytes": size_bytes, "remote_path": remote_path,
             "verification": verification}
+
+
+def _observation(value):
+    match = re.fullmatch(r"[Ll]?(\d+)", str(value))
+    if not match:
+        raise ValueError(f"Expected a target observation ID such as L858656, got {value!r}")
+    return f"L{match[1]}"
+
+
+def _facet_archive(source, archive_directory, destination, observation_id, run, groups,
+                   rclone_config, cleanup_tar, part_bytes):
+    """Upload all groups before publishing the immutable manifest for this run."""
+    if not isinstance(part_bytes, int) or part_bytes <= 0:
+        raise ValueError("part_bytes must be a positive integer")
+    if not destination or not os.fspath(destination).strip():
+        raise ValueError("An archive destination is required")
+    relative = f"{observation_id}/{run}"
+    staging = (Path(archive_directory) / relative).resolve()
+    remote = _archive_path(destination, relative)
+    if staging.is_relative_to(source):
+        raise ValueError("Archive staging must be outside the input directory")
+    if ":" not in remote:
+        local = Path(remote).resolve()
+        if local.is_relative_to(source) or local == staging:
+            raise ValueError("Use a separate local destination outside the input and staging directories")
+        remote = str(local)
+    command, config = _rclone_command(remote, rclone_config)
+    staging.mkdir(parents=True, exist_ok=True)
+    receipts = {}
+
+    def publish(path):
+        receipts[path.name] = _publish_archive(
+            path, staging / path.name, remote, command, config, observation_id, cleanup_tar
+        )
+
+    manifest = dict(format=facet_stream.FORMAT, observation_id=observation_id, run=run, groups={})
+    with tempfile.TemporaryDirectory(prefix=".archive-", dir=staging) as tmp:
+        for group, members in groups.items():
+            manifest["groups"][group] = facet_stream.pack(Path(tmp), group, members, part_bytes, publish)
+        path = Path(tmp) / "manifest.json"
+        path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        sha256 = facet_stream.digest(path)
+        publish(path)
+    receipt = receipts.pop("manifest.json")
+    return dict(status="verified", observation_id=observation_id, run=run, manifest=receipt,
+                manifest_sha256=sha256, parts=receipts,
+                size_bytes=sum(item["size_bytes"] for item in receipts.values()) + receipt["size_bytes"])
+
+
+def archive_pilot_facet_subtraction(
+    run_directory, archive_directory, *, destination=DEFAULT_SUBTRACTION_DESTINATION,
+    rclone_config=None, cleanup_tar=False, part_bytes=facet_stream.DEFAULT_PART_BYTES
+):
+    """Archive geometry and one independently recoverable calibrated MS per facet."""
+    source, results, observation = _published_run(run_directory, "VLBI_facet_subtract")
+    groups = facet_products.subtraction_products(source, results, observation)
+    return _facet_archive(source, archive_directory, destination, observation, source.name,
+                          groups, rclone_config, cleanup_tar, part_bytes)
+
+
+def archive_pilot_facet_imaging(
+    run_directory, archive_directory, *, observation_id, polygon_info,
+    destination=DEFAULT_IMAGING_DESTINATION, rclone_config=None, cleanup_tar=False,
+    part_bytes=facet_stream.DEFAULT_PART_BYTES
+):
+    """Archive one accepted resolution, separating restored pairs from auxiliary maps."""
+    observation = _observation(observation_id)
+    facet_products.check_observation(polygon_info, observation)
+    source, groups = facet_products.imaging_products(run_directory, polygon_info)
+    return _facet_archive(source, archive_directory, destination, observation, source.name,
+                          groups, rclone_config, cleanup_tar, part_bytes)
+
+
+def archive_pilot_cataloguing(
+    run_directory, archive_directory, *, observation_id, run_id, polygon_info, resolution,
+    combined_catalogue, destination=DEFAULT_CATALOGUE_DESTINATION, rclone_config=None,
+    cleanup_tar=False, part_bytes=facet_stream.DEFAULT_PART_BYTES
+):
+    """Archive one complete resolution of the facet and combined field catalogues."""
+    observation = _observation(observation_id)
+    if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", run_id):
+        raise ValueError("Supply a unique catalogue run ID without path separators")
+    resolution = float(resolution)
+    if not 0 < resolution < float("inf") or float(f"{resolution:.1f}") != resolution:
+        raise ValueError("Supply a positive resolution in tenths of an arcsecond")
+    source = Path(run_directory).resolve()
+    run = f"VLBI_cataloguing_{observation}_{resolution:.1f}asec_{run_id}"
+    facet_products.check_observation(polygon_info, observation)
+    groups = facet_products.catalogue_products(source, polygon_info, resolution, combined_catalogue)
+    return _facet_archive(source, archive_directory, destination, observation, run,
+                          groups, rclone_config, cleanup_tar, part_bytes)
 
 
 def archive_linc_calibrator(

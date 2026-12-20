@@ -15,6 +15,8 @@ autoPILOT/ilotss/
     calibrator_medians_cache.h5    # reference template
   archiving_utils/
     archive_surf_tape.py           # packaging and verified upload
+    facet_products.py              # selection of final facet and catalogue products
+    facet_stream.py                # multipart Zstandard tar streams
     retrieve_surf_tape.py          # download and restore
   cataloguing_utils/
     catalogue_facets.py            # DDF tiered source finding on facet images
@@ -151,6 +153,81 @@ restored = retrieve_pilot_dd_calibration(
     "VLBI_dd-calibration_L858656_2026_11_19-11_42_12", "/data/restored"
 )
 ```
+
+### Final facet and catalogue archives
+
+Call these helpers after accepting a published run. They are standalone and
+do not submit processing jobs, delete science files or mark an Airflow task
+successful. Each writes to `<destination>/L<obsid>/<run>/`. Pass a different
+`destination` for a test or a parallel workflow with the same run name.
+The new format needs `rclone` and `zstd` on PATH. The standard library
+must support `tarfile.data_filter` for restore.
+
+| Function | Default destination | Independently restorable groups |
+|---|---|---|
+| `archive_pilot_facet_subtraction` | `maca_ilotss:VLBI_facet_subtract` | `geometry` and one group per final calibrated MS, e.g. `facet_45` |
+| `archive_pilot_facet_imaging` | `maca_ilotss:VLBI_facet_imaging` | `restored` (trimmed apparent and PB pairs), `auxiliary` (models, residuals, PSFs) and `mosaic` when `mosaic.fits` exists |
+| `archive_pilot_cataloguing` | `maca_ilotss:VLBI_cataloguing` | `catalogues` (field, SRL, GAUL, relative index, receipts and polygon table) and `maps` (RMS and mask) |
+
+Archive subtraction once. Archive imaging and cataloguing once per accepted
+resolution. Supply the target observation explicitly for the latter two
+because the imaging run names use `Lfacet`. The catalogue run ID should
+identify the accepted rollout. Keep the inputs stable throughout packaging.
+
+```python
+import json
+from pathlib import Path
+from autoPILOT.ilotss.archiving_utils import archive_surf_tape as archive
+from autoPILOT.ilotss.archiving_utils.retrieve_surf_tape import retrieve_pilot_products
+
+field = Path("/data/OUTPUT/P136+72")
+sub = field / "VLBI_facet_subtract_L858656_2026_11_29-22_51_56"
+image = field / "VLBI_facet_imaging_Lfacet_6.0asec_2026_12_06-16_01_32"
+polygons = sub / "results_VLBI_facet_subtract/polygon_info.csv"
+options = dict(archive_directory="/data/staging", cleanup_tar=True,
+               rclone_config="/path/to/maca_ilotss.conf")
+
+def save(receipt):
+    Path(receipt["run"] + ".receipt.json").write_text(json.dumps(receipt, indent=2))
+
+save(archive.archive_pilot_facet_subtraction(sub, **options))
+save(archive.archive_pilot_facet_imaging(
+    image, observation_id="L858656", polygon_info=polygons, **options))
+save(archive.archive_pilot_cataloguing(
+    "/data/catalogues", observation_id="L858656", run_id="rollout-20261209",
+    polygon_info=polygons, resolution=6.0,
+    combined_catalogue="/data/combined/P136+72-6.0asec.srl.fits", **options))
+
+receipt = json.loads(Path(sub.name + ".receipt.json").read_text())
+restored = retrieve_pilot_products(
+    receipt, "/data/recovered", groups=["geometry", "facet_45"],
+    rclone_config=options["rclone_config"])
+```
+
+The expected facet numbers come from `polygon_file` in `polygon_info.csv`.
+Subtraction requires a layout, polygon regions and the final concatenated MS
+for every polygon. The geometry group includes `facet-imaging-polygons` when
+present. Imaging requires the six trimmed maps and either one PSF or a
+contiguous numbered PSF set per facet. Check the expected number of PSFs in
+the imaging QA. Cataloguing expects `catalogue_facets` outputs and the
+combined source FITS produced by `combine_facet_catalogues`. Its `RESASEC`,
+`NFACETS` and `NCATS` must match the requested resolution and full geometry.
+The original completion receipts remain provenance records. The archived
+index uses relative paths and covers only the requested resolution.
+
+Each group is a tar stream split every 49 GB before lossless compression
+(configurable with `part_bytes`). Each part is verified with the existing
+immutable upload and dCache or readback checks. With `cleanup_tar=True`
+the local staging copy of each verified part is released immediately.
+The manifest is uploaded last. Save the returned receipt outside the staging
+directory. A retry should use the same inputs, part size and software.
+Transfer verification alone does not establish tape residency.
+
+Stage offline parts and the manifest before retrieval. Omit `groups` to
+restore the whole run. Retrieval checks the manifest, part order, sizes and
+SHA-256 hashes, then checks the decoded tar streams before publishing the
+output directory. Use a fresh output location for another selection from
+the same run. Existing single-tar archives still use `retrieve_surf_archive`.
 
 ### Facet image catalogues
 

@@ -1,5 +1,6 @@
 """Restore ILoTSS archives from SURF."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -7,6 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 
+from . import facet_stream
 from .archive_surf_tape import (
     DEFAULT_DD_DESTINATION, DEFAULT_DDF_DESTINATION, _adler32, _archive_path,
     _rclone_command, _surf_archive_metadata,
@@ -141,3 +143,51 @@ def retrieve_ddf_pipeline(
             raise FileExistsError(f"Restore directory already exists: {restored}")
         extracted.rename(restored)
     return restored
+
+
+def retrieve_pilot_products(receipt, output_directory, *, groups=None, rclone_config=None):
+    """Restore all or selected groups using the saved receipt of a facet archiver."""
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError("Archive retrieval requires a Python version with tarfile extraction filters")
+    run = receipt["run"]
+    if not re.fullmatch(r"VLBI_[A-Za-z0-9_.+-]+", run):
+        raise ValueError("Invalid run name")
+    remote = receipt["manifest"]["remote_path"]
+    root, _, filename = remote.rpartition("/")
+    if filename != "manifest.json" or not root.endswith("/" + run):
+        raise ValueError("Invalid archive manifest path")
+    target = Path(output_directory).resolve() / run
+    if os.path.lexists(target):
+        raise FileExistsError(f"Restore directory already exists: {target}")
+    command, config = _rclone_command(remote, rclone_config)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".retrieve-", dir=target.parent) as tmp:
+        def download(name):
+            path = Path(tmp) / name
+            _download_archive(_archive_path(root, name), path, command, config)
+            return path
+
+        path = download(filename)
+        if facet_stream.digest(path) != receipt["manifest_sha256"]:
+            raise ValueError("Archive manifest checksum mismatch")
+        index = json.loads(path.read_text())
+        if (index["format"], index["run"], index["observation_id"]) != (
+            facet_stream.FORMAT, run, receipt["observation_id"]
+        ):
+            raise ValueError("Unexpected archive format, run or observation")
+        available = index["groups"]
+        if isinstance(groups, str):
+            groups = [groups]
+        selection = list(available if groups is None else groups)
+        if not selection or len(set(selection)) != len(selection) or any(
+            not re.fullmatch(r"[a-z0-9_]+", g) or g not in available for g in selection
+        ):
+            raise ValueError(f"Invalid group selection. Available groups: {sorted(available)}")
+        contents = Path(tmp) / "contents"
+        contents.mkdir()
+        for group in selection:
+            facet_stream.unpack(group, available[group], download, contents)
+        if os.path.lexists(target):
+            raise FileExistsError(f"Restore directory already exists: {target}")
+        contents.rename(target)
+    return target
