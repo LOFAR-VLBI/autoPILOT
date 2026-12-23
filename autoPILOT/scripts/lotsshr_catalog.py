@@ -683,8 +683,8 @@ def main( pointing, outdir='catalogue', processingdir='postprocessing', inspecti
             #Apply corrections - astrometry
             if 'RA' in header['CTYPE1'] and 'DEC' in header['CTYPE2'] and header['CUNIT1'] == 'deg' and header['CUNIT2'] == 'deg':
                 #Header is as expected
-                delta_ra_deg = (ra_offset * u.arcsec).to(u.deg).value
-                delta_dec_deg = ((dec_offset * u.arcsec).to(u.deg).value) / np.cos(np.deg2rad(header['CRVAL2']))
+                delta_ra_deg = (ra_offset * u.arcsec).to(u.deg).value / np.cos(np.deg2rad(header['CRVAL2']))
+                delta_dec_deg = ((dec_offset * u.arcsec).to(u.deg).value)
                 
                 header['CRVAL1'] -= delta_ra_deg
                 header['CRVAL2'] -= delta_dec_deg
